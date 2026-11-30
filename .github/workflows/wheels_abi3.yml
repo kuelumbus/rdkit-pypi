@@ -11,7 +11,7 @@ on:
         required: false
         default: "a1"
   push:
-    branches: [ nanobind-abi3 ]
+    branches: [ abi3-nanobind ]
 
 permissions:
   contents: read
