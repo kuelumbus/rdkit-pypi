@@ -57,6 +57,8 @@ jobs:
         if: ${{ runner.os == 'Windows' }}
         run: |
           Copy-Item -Path $env:GITHUB_WORKSPACE -Destination C:\rdkit -Recurse
+          # pyproject.toml points TMP/TEMP at C:\temp; windows-11-arm does not have it
+          New-Item -ItemType Directory -Force -Path C:\temp | Out-Null
 
       - uses: actions/setup-python@v5
         name: Install Python
