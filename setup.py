@@ -418,8 +418,10 @@ class BuildRDKit(build_ext_orig):
 
                 variables["PATH"] = os.environ["PATH"] + os.pathsep + str(to_path)
 
-            # VCPKG libs
-            variables["PATH"] = os.environ["PATH"] + os.pathsep + str(vcpkg_lib)
+            # VCPKG DLLs (cairo, freetype, ...) live in bin/
+            variables["PATH"] = os.pathsep.join(
+                [os.environ["PATH"], str(to_path), str(vcpkg_path / "vcpkg_installed" / vcpkg_triplet / "bin")]
+            )
 
         elif "darwin" in sys.platform:
             # Github actions
