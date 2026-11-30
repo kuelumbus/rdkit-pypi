@@ -7,6 +7,7 @@ requires = [
     "conan >= 2.0.0",
     "ninja",
     "pybind11-stubgen",
+    "nanobind == 2.15.0",  # RDKit requires nanobind 2.x (find_package(nanobind 2))
     "Pillow",  # required for building the stubs
     ]
 build-backend = "setuptools.build_meta"
@@ -37,7 +38,7 @@ repair-wheel-command = [
     'auditwheel repair --strip -w {dest_dir} {wheel}'
 ]
 
-environment-pass = ["CIBW_BUILD"]
+environment-pass = ["CIBW_BUILD", "RDKIT_NANOBIND_ABI3", "RDKIT_ABI3_PRERELEASE"]
 
 [tool.cibuildwheel.macos]
 
@@ -75,3 +76,19 @@ repair-wheel-command = [
     "delvewheel show -v --add-path C:\\libs;C:\\rdkit\\vcpkg_installed\\x64-windows\\bin {wheel}",
     "delvewheel repair -v --strip --add-path C:\\libs;C:\\rdkit\\vcpkg_installed\\x64-windows\\bin -w {dest_dir} {wheel}"
     ]
+
+[[tool.cibuildwheel.overrides]]
+# Windows ARM64: vcpkg installs into the arm64-windows triplet
+select = "*-win_arm64"
+repair-wheel-command = [
+    "C:\\rdkit\\conan\\conanrun.bat",
+    "delvewheel show -v --add-path C:\\libs;C:\\rdkit\\vcpkg_installed\\arm64-windows\\bin {wheel}",
+    "delvewheel repair -v --strip --add-path C:\\libs;C:\\rdkit\\vcpkg_installed\\arm64-windows\\bin -w {dest_dir} {wheel}"
+    ]
+
+[[tool.cibuildwheel.overrides]]
+# musllinux images are Alpine based (apk instead of yum)
+select = "*-musllinux*"
+before-all = [
+    "apk add --no-cache zlib-dev eigen-dev"
+]
