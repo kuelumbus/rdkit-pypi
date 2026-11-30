@@ -9,6 +9,7 @@ stubs for the extensions and the real sources for the pure-Python modules.
 
 import ast
 import importlib
+import os
 import re
 import sys
 from pathlib import Path
@@ -94,6 +95,15 @@ def postprocess(text):
 def main():
     pkg_dir = Path(sys.argv[1]).resolve()
     mods = extension_modules(pkg_dir)
+
+    # Python >= 3.8 on Windows ignores PATH when resolving the DLLs an
+    # extension depends on (cairo, freetype, ... from vcpkg for rdMolDraw2D).
+    # setup.py puts those directories on PATH, so register them explicitly.
+    dll_dirs = []
+    if sys.platform == "win32":
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            if entry and os.path.isdir(entry):
+                dll_dirs.append(os.add_dll_directory(entry))
 
     # Import everything first so that types registered by other modules
     # (e.g. rdchem.Mol used in rdForceField) resolve to Python names
