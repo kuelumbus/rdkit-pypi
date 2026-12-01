@@ -1,0 +1,54 @@
+name: Full Python tests
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [feature/fix-build-and-test]
+
+jobs:
+  test_full:
+    name: rdkit ${{ matrix.rdkit }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Broken macOS wheel (hidden visibility + libc++ std::any)
+          - os: macos-15
+            python: "3.13"
+            rdkit: "2026.9.3"
+            tag: Release_2026_09_3
+          # Control: previous macOS wheel
+          - os: macos-15
+            python: "3.13"
+            rdkit: "2026.9.1"
+            tag: Release_2026_09_1
+          # Control: Linux wheel with same 2026.9.3 flags (libstdc++ does not fail)
+          - os: ubuntu-latest
+            python: "3.13"
+            rdkit: "2026.9.3"
+            tag: Release_2026_09_3
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install rdkit wheel from PyPI
+        run: |
+          python -m pip install -U pip
+          python -m pip install "rdkit==${{ matrix.rdkit }}" pytest pandas
+          python -c "from rdkit import rdBase; print(rdBase.rdkitVersion, rdBase.rdkitBuild, rdBase.boostVersion)"
+
+      - name: Prepare upstream UnitTest tree
+        env:
+          RDKIT_TEST_TAG: ${{ matrix.tag }}
+        run: bash scripts/prepare_test_full.sh
+
+      - name: Run full Python UnitTest suite
+        run: |
+          RDBASE=$PWD/.rdkit-src python -I -m pytest --verbose --failed-first \
+            --import-mode=importlib --override-ini=addopts= test_full
