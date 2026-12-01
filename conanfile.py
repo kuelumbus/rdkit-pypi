@@ -14,7 +14,8 @@ class RDKitConan(ConanFile):
     def configure(self):
         # Configure boost options
         self.options["boost/*"].shared = True
-        self.options["boost/*"].without_python = False
+        # The nanobind abi3 build does not use Boost.Python / Boost.NumPy
+        self.options["boost/*"].without_python = os.environ.get("RDKIT_NANOBIND_ABI3") == "1"
 
         # We always need a posix path with forward slashes
         # Because the workflows run on Windows runners with the Git Bash shell,
