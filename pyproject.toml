@@ -15,8 +15,9 @@ build-backend = "setuptools.build_meta"
 
 build-verbosity = 1
 test-requires = "pytest pandas"
-# scripts/prepare_test_full.sh clones the RDKit tag and copies UnitTests into test_full/
-test-command = "pytest --verbose --failed-first {package}/tests && bash {package}/scripts/prepare_test_full.sh && RDBASE={package}/.rdkit-src python -I -m pytest --verbose --failed-first --import-mode=importlib --override-ini=addopts= {package}/test_full"
+# Smoke tests, then scripts/run_test_full.sh (prepare + pytest). Must be bash so
+# RDBASE=... works on Windows cibuildwheel (cmd cannot set env that way).
+test-command = "pytest --verbose --failed-first {package}/tests && bash {package}/scripts/run_test_full.sh"
 # test-skip = "*-win_amd64"
 
 
