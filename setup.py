@@ -1,11 +1,9 @@
 import os
 import shlex
 import sys
-from distutils.file_util import copy_file
 from pathlib import Path
-from shutil import copytree, rmtree, ignore_patterns
+from shutil import copy as copy_file, copytree, rmtree, ignore_patterns
 from subprocess import call, check_call
-import sysconfig
 from textwrap import dedent
 
 from setuptools import Extension, find_packages, setup
@@ -151,23 +149,6 @@ class BuildRDKit(build_ext_orig):
                         line = line.replace(search_exp, replace_exp)
                     print(line, end="")
 
-        # in Release_2026_09_1: requires Development.Embed component
-        # manylinux Python installs don't provide libpython, so find_package(Python ...) fails
-        # Make it optional
-        replace_all(
-            "CMakeLists.txt",
-            "find_package(Python COMPONENTS Interpreter Development.Module Development.Embed NumPy)",
-            "find_package(Python COMPONENTS Interpreter Development.Module NumPy OPTIONAL_COMPONENTS Development.Embed)",
-        )
-
-        # Release_2026_09_1 added RDKit::detail::RecursiveLocker in SubstructMatch.cpp, but the struct carries no export macro.
-        # Wrap/Mol.cpp uses it, so rdchem fails to link on Windows
-        replace_all(
-            "Code/GraphMol/Substruct/SubstructDetails.h",
-            "struct RecursiveLocker {",
-            "struct RDKIT_SUBSTRUCTMATCH_EXPORT RecursiveLocker {",
-        )
-
         if NANOBIND_ABI3:
             def patch(file, old, new):
                 text = Path(file).read_text()
@@ -243,9 +224,7 @@ class BuildRDKit(build_ext_orig):
             # Boost_VERSION_STRING is set but Boost_LIB_VERSION is not set by conan.
             # Boost_LIB_VERSION is required by RDKit => Set manually
             f"-DBoost_LIB_VERSION={boost_lib_version}",
-            # Select correct python 3 version
-            f"-DPython3_ROOT_DIR={Path(sys.prefix)}",
-            # RDKit uses the FindPython module (not FindPython3)since Release_2026_03_6
+            # Select correct python 3 version (RDKit uses FindPython since Release_2026_03_6)
             f"-DPython_ROOT_DIR={Path(sys.prefix)}",
             # RDKit build flags
             "-DRDK_BUILD_INCHI_SUPPORT=ON",
@@ -271,7 +250,7 @@ class BuildRDKit(build_ext_orig):
                 "-DRDK_BUILD_NANOBIND_WRAPPERS=ON",
             ]
 
-        # Hide symbols that are not part of RDKit's public API. This needs the RecursiveLocker export patch applied above.
+        # Hide symbols that are not part of RDKit's public API.
         if sys.platform != "win32":
             options += [
                 "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
@@ -338,15 +317,14 @@ class BuildRDKit(build_ext_orig):
             #  see https://github.com/rdkit/rdkit/blob/498f57a4eb99a67d842cbc3f89f94b302f398a11/CMakeLists.txt#L376C59-L376C95
             # remove "-arch x86_64" from PYTHON_LDSHARED
             if any(cp in os.environ["CIBW_BUILD"] for cp in ("cp313", "cp314", "cp315")):
-                for python_var in ("Python3_EXECUTABLE", "Python_EXECUTABLE"):
-                    old = f'${{{python_var}}} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1])"'
-                    new = f'${{{python_var}}} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1].replace(\'-arch x86_64\', \'\'))"'
-                    replace_all("CMakeLists.txt", old, new)
+                old = '${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1])"'
+                new = '${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1].replace(\'-arch x86_64\', \'\'))"'
+                replace_all("CMakeLists.txt", old, new)
 
 
         # Ninja on every platform.
         cmds = [
-            f"cmake -S . -B build -G Ninja --debug-find-pkg=Python3 {' '.join(options)} ",
+            f"cmake -S . -B build -G Ninja --debug-find-pkg=Python {' '.join(options)} ",
             "cmake --build build --config Release",
             "cmake --install build",
         ]
@@ -359,16 +337,9 @@ class BuildRDKit(build_ext_orig):
             path_site_packages = rdkit_install_path / "Lib" / "site-packages"
         
         
-        print("---- Conf vars", file=sys.stderr)
-        print(sysconfig.get_paths(), file=sys.stderr)
-        print(sysconfig.get_config_vars(), file=sys.stderr)
-        print("---- Conf vars", file=sys.stderr)     
-
-
         print("!!! --- CMAKE build command and variables for RDKit", file=sys.stderr)
         print(cmds, file=sys.stderr)
         variables = {}
-        print(variables, file=sys.stderr)
 
         # Run CMake and install RDKit
         [
@@ -415,8 +386,6 @@ class BuildRDKit(build_ext_orig):
                     copy_file(i, str(to_path))
                     for i in boost_lib_path_bin_windows_only.rglob("*.dll")
                 ]
-
-                variables["PATH"] = os.environ["PATH"] + os.pathsep + str(to_path)
 
             # VCPKG DLLs (cairo, freetype, ...) live in bin/
             variables["PATH"] = os.pathsep.join(
@@ -494,7 +463,7 @@ class BuildRDKit(build_ext_orig):
             [
                 sed,
                 "-i",
-                "/_share =/c\_share = os.path.dirname(__file__)",  # noqa: W605
+                r"/_share =/c\_share = os.path.dirname(__file__)",
                 f"{path_site_packages / 'rdkit'/ 'RDPaths.py'}",
             ]
         )
@@ -514,7 +483,6 @@ class BuildRDKit(build_ext_orig):
 
         # Copy RDMKit files to .../rdkit directory
         def _logpath(path, names):
-            ignore_patterns
             print(f"In directory {path} copy files: {names}", file=sys.stderr)
             return ignore_patterns("*.pyc")(path, names)
 
