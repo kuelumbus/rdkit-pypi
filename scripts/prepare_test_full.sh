@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone the RDKit tag from setup.py and copy Python UnitTests into test_full/
+# Download the RDKit tag from setup.py and copy Python UnitTests into test_full/
 # so pytest can run them against an installed wheel without package shadowing.
 set -euo pipefail
 
@@ -15,7 +15,9 @@ if [[ -z "$TAG" ]]; then
 fi
 
 rm -rf "$SRC" "$OUT"
-git clone --depth 1 -b "$TAG" https://github.com/rdkit/rdkit.git "$SRC"
+mkdir -p "$SRC"
+curl -fsSL "https://github.com/rdkit/rdkit/archive/refs/tags/${TAG}.tar.gz" \
+  | tar -xz -C "$SRC" --strip-components=1
 
 mkdir -p "$OUT"
 cp "$SRC/rdkit/pytest.ini" "$SRC/rdkit/conftest.py" "$OUT/"
