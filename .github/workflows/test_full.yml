@@ -7,48 +7,28 @@ on:
     branches: [feature/fix-build-and-test]
 
 jobs:
-  test_full:
-    name: rdkit ${{ matrix.rdkit }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Broken macOS wheel (hidden visibility + libc++ std::any)
-          - os: macos-15
-            python: "3.13"
-            rdkit: "2026.9.3"
-            tag: Release_2026_09_3
-          # Control: previous macOS wheel
-          - os: macos-15
-            python: "3.13"
-            rdkit: "2026.9.1"
-            tag: Release_2026_09_1
-          # Control: Linux wheel with same 2026.9.3 flags (libstdc++ does not fail)
-          - os: ubuntu-latest
-            python: "3.13"
-            rdkit: "2026.9.3"
-            tag: Release_2026_09_3
-
+  # Build a macOS arm64 wheel from this branch and run the full Python suite.
+  # Catches the MurckoDecompose / std::any visibility regression.
+  build_and_test_macos:
+    name: Build+test cp313-macosx_arm64
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
+          python-version: "3.13"
 
-      - name: Install rdkit wheel from PyPI
+      - name: Build wheel and run full Python tests
+        env:
+          CIBW_BUILD: cp313-macosx_arm64
         run: |
           python -m pip install -U pip
-          python -m pip install "rdkit==${{ matrix.rdkit }}" pytest pandas
-          python -c "from rdkit import rdBase; print(rdBase.rdkitVersion, rdBase.rdkitBuild, rdBase.boostVersion)"
+          python -m pip install cibuildwheel==4.3.5
+          python -m cibuildwheel --output-dir wheelhouse
 
-      - name: Prepare upstream UnitTest tree
-        env:
-          RDKIT_TEST_TAG: ${{ matrix.tag }}
-        run: bash scripts/prepare_test_full.sh
-
-      - name: Run full Python UnitTest suite
-        run: |
-          RDBASE=$PWD/.rdkit-src python -I -m pytest --verbose --failed-first \
-            --import-mode=importlib --override-ini=addopts= test_full
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cp313-macosx_arm64-wheel
+          path: wheelhouse/*.whl
