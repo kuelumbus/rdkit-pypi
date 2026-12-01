@@ -186,9 +186,14 @@ class BuildRDKit(build_ext_orig):
             "-DRDK_BUILD_CPP_TESTS=OFF",
         ]
 
-        # Do not set CMAKE_CXX_VISIBILITY_PRESET=hidden.
-        # That breaks libc++ std::any casts across RDKit dylibs (e.g. MurckoDecompose
-        # -> bad any cast on macOS arm64 wheels 2026.9.2+). Keep default visibility.
+        # INTENTIONALLY BROKEN (repro): hidden visibility makes libc++ std::any
+        # casts fail across RDKit dylibs on macOS (MurckoDecompose -> bad any cast).
+        # Remove these two flags to fix.
+        if sys.platform != "win32":
+            options += [
+                "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
+                "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
+            ]
 
         # Modifications for Windows
         vcpkg_path = cwd
