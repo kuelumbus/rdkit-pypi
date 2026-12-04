@@ -186,12 +186,10 @@ class BuildRDKit(build_ext_orig):
             "-DRDK_BUILD_CPP_TESTS=OFF",
         ]
 
-        # Hide symbols that are not part of RDKit's public API. This needs the RecursiveLocker export patch applied above.
-        if sys.platform != "win32":
-            options += [
-                "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
-                "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
-            ]
+        # Do not set CMAKE_CXX_VISIBILITY_PRESET=hidden /
+        # CMAKE_VISIBILITY_INLINES_HIDDEN. Those were added in #170 to shrink
+        # wheels, but they break libc++ std::any casts across RDKit dylibs
+        # (MurckoDecompose -> bad any cast on macOS arm64).
 
         # Modifications for Windows
         vcpkg_path = cwd
