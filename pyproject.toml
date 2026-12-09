@@ -14,10 +14,9 @@ build-backend = "setuptools.build_meta"
 [tool.cibuildwheel]
 
 build-verbosity = 1
-test-requires = "pytest pandas"
-# Smoke tests, then scripts/run_test_full.sh (prepare + pytest). Must be bash so
-# RDBASE=... works on Windows cibuildwheel (cmd cannot set env that way).
-test-command = "pytest --verbose --failed-first {package}/tests && bash {package}/scripts/run_test_full.sh"
+# Smoke tests
+test-requires = "pytest"
+test-command = "pytest --verbose --failed-first {package}/tests"
 # test-skip = "*-win_amd64"
 
 

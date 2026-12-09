@@ -191,3 +191,18 @@ def test_molblock_roundtrip():
     mol = Chem.MolFromSmiles("CC(=O)Oc1ccccc1C(=O)O")
     parsed = Chem.MolFromMolBlock(Chem.MolToMolBlock(mol))
     assert Chem.MolToSmiles(parsed) == Chem.MolToSmiles(mol)
+
+
+def test_murcko_decompose():
+    """
+    MurckoDecompose reads the distance matrix that getDistanceMat (another
+    RDKit library) stores as a std::any property.
+    """
+    from rdkit import Chem
+    from rdkit.Chem.Scaffolds import MurckoScaffold
+
+    mol = Chem.MolFromSmiles("CCCCC[C@H]1CC[C@H](C(=O)O)CC1")
+    assert Chem.MolToSmiles(Chem.MurckoDecompose(mol)) == "C1CCCCC1"
+
+    mol = Chem.MolFromSmiles("c1ccccc1CCc1ccncc1")
+    assert Chem.MolToSmiles(MurckoScaffold.GetScaffoldForMol(mol)) == "c1ccc(CCc2ccncc2)cc1"
