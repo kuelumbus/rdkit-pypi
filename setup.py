@@ -250,13 +250,6 @@ class BuildRDKit(build_ext_orig):
                 "-DRDK_BUILD_NANOBIND_WRAPPERS=ON",
             ]
 
-        # Hide symbols that are not part of RDKit's public API.
-        if sys.platform != "win32":
-            options += [
-                "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
-                "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
-            ]
-
         # Modifications for Windows
         win_arm64 = "win_arm64" in os.environ.get("CIBW_BUILD", "")
         vcpkg_triplet = "arm64-windows" if win_arm64 else "x64-windows"
