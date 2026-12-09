@@ -1,11 +1,9 @@
 import os
 import shlex
 import sys
-from distutils.file_util import copy_file
 from pathlib import Path
-from shutil import copytree, rmtree, ignore_patterns
+from shutil import copy as copy_file, copytree, rmtree, ignore_patterns
 from subprocess import call, check_call
-import sysconfig
 from textwrap import dedent
 
 from setuptools import Extension, find_packages, setup
@@ -13,6 +11,16 @@ from setuptools.command.build_ext import build_ext as build_ext_orig
 
 # RDKit version to build (tag from github repository)
 rdkit_tag = "Release_2026_09_3"
+
+# RDKIT_NANOBIND_ABI3=1 builds the nanobind wrappers instead of boost.python (for Python >= 3.12)
+NANOBIND_ABI3 = os.environ.get("RDKIT_NANOBIND_ABI3") == "1"
+
+version = rdkit_tag.replace("Release_", "").replace("_", ".")
+if NANOBIND_ABI3:
+    # abi3 wheels are always published as pre-release
+    # Install with pip install rdkit==2026.9.3a1
+    version += os.environ.get("RDKIT_ABI3_PRERELEASE", "a1")
+     
 
 with open("README.md", "r", encoding="utf-8") as fh:
     long_description = fh.read()
@@ -76,6 +84,11 @@ class BuildRDKit(build_ext_orig):
         # but force build b2 on linux
         if "linux" in sys.platform:
             cmd += ["--build=b2/*", "--profile:build", "default"]
+            # Conan Center binaries are built against glibc and the package ID
+            # does not record the libc, so on musl build everything from source
+            import platform
+            if platform.libc_ver()[0] != "glibc":
+                cmd += ["--build=*"]
 
         check_call(cmd)
 
@@ -136,22 +149,69 @@ class BuildRDKit(build_ext_orig):
                         line = line.replace(search_exp, replace_exp)
                     print(line, end="")
 
-        # in Release_2026_09_1: requires Development.Embed component
-        # manylinux Python installs don't provide libpython, so find_package(Python ...) fails
-        # Make it optional
-        replace_all(
-            "CMakeLists.txt",
-            "find_package(Python COMPONENTS Interpreter Development.Module Development.Embed NumPy)",
-            "find_package(Python COMPONENTS Interpreter Development.Module NumPy OPTIONAL_COMPONENTS Development.Embed)",
-        )
+        if NANOBIND_ABI3:
+            def patch(file, old, new):
+                text = Path(file).read_text()
+                if old not in text:
+                    raise RuntimeError(f"nanobind abi3 patch no longer applies to {file}: {old!r}")
+                Path(file).write_text(text.replace(old, new))
 
-        # Release_2026_09_1 added RDKit::detail::RecursiveLocker in SubstructMatch.cpp, but the struct carries no export macro.
-        # Wrap/Mol.cpp uses it, so rdchem fails to link on Windows
-        replace_all(
-            "Code/GraphMol/Substruct/SubstructDetails.h",
-            "struct RecursiveLocker {",
-            "struct RDKIT_SUBSTRUCTMATCH_EXPORT RecursiveLocker {",
-        )
+            # nanobind silently falls back to a version-specific build unless
+            # Python::SABIModule exists, so request it explicitly.
+            patch(
+                "CMakeLists.txt",
+                "find_package(Python 3.9 COMPONENTS Interpreter ${DEV_MODULE} NumPy REQUIRED)",
+                "find_package(Python 3.12 COMPONENTS Interpreter ${DEV_MODULE} Development.SABIModule NumPy REQUIRED)",
+            )
+            # Build every extension against the stable ABI. With STABLE_ABI the
+            # shared nanobind library target is called nanobind-abi3.
+            utils = "Code/cmake/Modules/RDKitUtils.cmake"
+            patch(utils, "nanobind_add_module(${RDKPY_NAME} NB_SHARED ${RDKPY_SOURCES})",
+                  "nanobind_add_module(${RDKPY_NAME} NB_SHARED STABLE_ABI ${RDKPY_SOURCES})")
+            patch(utils, "set_target_properties(nanobind\n", "set_target_properties(nanobind-abi3\n")
+            patch(utils, "INSTALL(TARGETS nanobind ", "INSTALL(TARGETS nanobind-abi3 ")
+
+            # Missing comma: the docstring is concatenated onto the argument
+            # name, so the keyword becomes "whatSets a marker ..." at runtime.
+            patch(
+                "Code/GraphMol/nbWrap/Atom.cpp",
+                '"what"_a\n             "Sets a marker on the atom that *disallows* implicit Hs.\\n"',
+                '"what"_a,\n             "Sets a marker on the atom that *disallows* implicit Hs.\\n"',
+            )
+
+            # rdFMCS reads Py_TYPE(obj)->tp_dict, but PyTypeObject is opaque
+            # under the limited API. Look the name up in type(obj).__dict__
+            # with stable-ABI calls instead (same borrowed-pointer semantics).
+            import re
+            fmcs = "Code/GraphMol/FMCS/nbWrap/rdFMCS.cpp"
+            text = Path(fmcs).read_text()
+            text, n = re.subn(
+                r"PyDict_GetItemString\(\s*Py_TYPE\((\w+)\.ptr\(\)\)->tp_dict,\s*(\w+)\)",
+                r"rdkit_abi3_type_dict_item(\1.ptr(), \2)",
+                text,
+            )
+            if n != 5:
+                raise RuntimeError(f"nanobind abi3 patch: expected 5 tp_dict uses in {fmcs}, found {n}")
+            
+            Path(fmcs).write_text(text)
+            patch(
+                fmcs,
+                "using namespace nb::literals;\n",
+                dedent("""\
+                    using namespace nb::literals;
+
+                    // Limited-API replacement for PyDict_GetItemString(Py_TYPE(obj)->tp_dict, name)
+                    static PyObject *rdkit_abi3_type_dict_item(PyObject *obj, const char *name) {
+                      PyObject *dict = PyObject_GetAttrString((PyObject *)Py_TYPE(obj), "__dict__");
+                      if (!dict) { PyErr_Clear(); return nullptr; }
+                      PyObject *item = PyMapping_GetItemString(dict, name);
+                      Py_DECREF(dict);
+                      if (!item) { PyErr_Clear(); return nullptr; }
+                      Py_DECREF(item);  // still referenced by the type's __dict__
+                      return item;
+                    }
+                    """),
+            )
 
 
 
@@ -164,9 +224,7 @@ class BuildRDKit(build_ext_orig):
             # Boost_VERSION_STRING is set but Boost_LIB_VERSION is not set by conan.
             # Boost_LIB_VERSION is required by RDKit => Set manually
             f"-DBoost_LIB_VERSION={boost_lib_version}",
-            # Select correct python 3 version
-            f"-DPython3_ROOT_DIR={Path(sys.prefix)}",
-            # RDKit uses the FindPython module (not FindPython3)since Release_2026_03_6
+            # Select correct python 3 version (RDKit uses FindPython since Release_2026_03_6)
             f"-DPython_ROOT_DIR={Path(sys.prefix)}",
             # RDKit build flags
             "-DRDK_BUILD_INCHI_SUPPORT=ON",
@@ -186,27 +244,31 @@ class BuildRDKit(build_ext_orig):
             "-DRDK_BUILD_CPP_TESTS=OFF",
         ]
 
-        # Hide symbols that are not part of RDKit's public API. This needs the RecursiveLocker export patch applied above.
-        if sys.platform != "win32":
+        if NANOBIND_ABI3:
             options += [
-                "-DCMAKE_CXX_VISIBILITY_PRESET=hidden",
-                "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
+                "-DRDK_BUILD_BOOST_PYTHON_WRAPPERS=OFF",
+                "-DRDK_BUILD_NANOBIND_WRAPPERS=ON",
             ]
 
         # Modifications for Windows
+        win_arm64 = "win_arm64" in os.environ.get("CIBW_BUILD", "")
+        vcpkg_triplet = "arm64-windows" if win_arm64 else "x64-windows"
         vcpkg_path = cwd
-        vcpkg_inc = vcpkg_path / "vcpkg_installed" / "x64-windows" / "include"
-        vcpkg_lib = vcpkg_path / "vcpkg_installed" / "x64-windows" / "lib"
+        vcpkg_inc = vcpkg_path / "vcpkg_installed" / vcpkg_triplet / "include"
+        vcpkg_lib = vcpkg_path / "vcpkg_installed" / vcpkg_triplet / "lib"
 
         if sys.platform == "win32":
             def to_win_path(pt: Path):
                 return str(pt).replace("\\", "/")
-        
+
             options += [
                 # DRDK_INSTALL_STATIC_LIBS should be fixed in newer RDKit builds. Remove?
                 "-DRDK_INSTALL_STATIC_LIBS=OFF",
                 "-DRDK_INSTALL_DLLS_MSVC=ON",
             ]
+            if win_arm64:
+                # BitOps.cpp uses the x86-only __popcnt64 intrinsic under MSVC
+                options += ["-DRDK_OPTIMIZE_POPCNT=OFF"]
 
             # Link cairo and freetype
             options += [
@@ -248,15 +310,14 @@ class BuildRDKit(build_ext_orig):
             #  see https://github.com/rdkit/rdkit/blob/498f57a4eb99a67d842cbc3f89f94b302f398a11/CMakeLists.txt#L376C59-L376C95
             # remove "-arch x86_64" from PYTHON_LDSHARED
             if any(cp in os.environ["CIBW_BUILD"] for cp in ("cp313", "cp314", "cp315")):
-                for python_var in ("Python3_EXECUTABLE", "Python_EXECUTABLE"):
-                    old = f'${{{python_var}}} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1])"'
-                    new = f'${{{python_var}}} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1].replace(\'-arch x86_64\', \'\'))"'
-                    replace_all("CMakeLists.txt", old, new)
+                old = '${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1])"'
+                new = '${Python_EXECUTABLE} -c "import sysconfig; print(sysconfig.get_config_var(\'LDSHARED\').lstrip().split(\' \', 1)[1].replace(\'-arch x86_64\', \'\'))"'
+                replace_all("CMakeLists.txt", old, new)
 
 
         # Ninja on every platform.
         cmds = [
-            f"cmake -S . -B build -G Ninja --debug-find-pkg=Python3 {' '.join(options)} ",
+            f"cmake -S . -B build -G Ninja --debug-find-pkg=Python {' '.join(options)} ",
             "cmake --build build --config Release",
             "cmake --install build",
         ]
@@ -269,16 +330,9 @@ class BuildRDKit(build_ext_orig):
             path_site_packages = rdkit_install_path / "Lib" / "site-packages"
         
         
-        print("---- Conf vars", file=sys.stderr)
-        print(sysconfig.get_paths(), file=sys.stderr)
-        print(sysconfig.get_config_vars(), file=sys.stderr)
-        print("---- Conf vars", file=sys.stderr)     
-
-
         print("!!! --- CMAKE build command and variables for RDKit", file=sys.stderr)
         print(cmds, file=sys.stderr)
         variables = {}
-        print(variables, file=sys.stderr)
 
         # Run CMake and install RDKit
         [
@@ -302,7 +356,11 @@ class BuildRDKit(build_ext_orig):
             to_path = Path("/usr/local/lib")
             [copy_file(i, str(to_path)) for i in rdkit_lib_path.rglob("*.so*")]
             [copy_file(i, str(to_path)) for i in boost_lib_path.rglob("*.so*")]
-            cmds.append("ldconfig")
+            # musl's loader searches /usr/local/lib by default and Alpine's
+            # ldconfig is a stub that exits non-zero
+            import platform
+            if platform.libc_ver()[0] == "glibc":
+                cmds.append("ldconfig")
 
         elif "win32" in sys.platform:
             # Libs end with .dll
@@ -322,10 +380,10 @@ class BuildRDKit(build_ext_orig):
                     for i in boost_lib_path_bin_windows_only.rglob("*.dll")
                 ]
 
-                variables["PATH"] = os.environ["PATH"] + os.pathsep + str(to_path)
-
-            # VCPKG libs
-            variables["PATH"] = os.environ["PATH"] + os.pathsep + str(vcpkg_lib)
+            # VCPKG DLLs (cairo, freetype, ...) live in bin/
+            variables["PATH"] = os.pathsep.join(
+                [os.environ["PATH"], str(to_path), str(vcpkg_path / "vcpkg_installed" / vcpkg_triplet / "bin")]
+            )
 
         elif "darwin" in sys.platform:
             # Github actions
@@ -348,11 +406,11 @@ class BuildRDKit(build_ext_orig):
             for f in to_path.glob("*dylib"):
                 call(["strip", "-x", str(f)])
 
-        # Build the RDKit stubs
-
-        cmds += [
-            f"cmake --build build --config Release --target stubs -v",
-        ]
+        # No stubs target for nanobind 
+        if not NANOBIND_ABI3:
+            cmds += [
+                f"cmake --build build --config Release --target stubs -v",
+            ]
 
         # rdkit-stubs require the site-package path to be in sys.path / PYTHONPATH
         variables["PYTHONPATH"] = (
@@ -378,8 +436,15 @@ class BuildRDKit(build_ext_orig):
         stubs_error_file = (
             build_path / "rdkit" / "build" / "rdkit-stubs" / "gen_rdkit_stubs.err"
         )
-        with open(stubs_error_file, "r") as fin:
-            print(fin.read(), file=sys.stderr)
+        if not NANOBIND_ABI3:
+            with open(stubs_error_file, "r") as fin:
+                print(fin.read(), file=sys.stderr)
+        else:
+            # Inline .pyi stubs generated with nanobind.stubgen
+            check_call(
+                [sys.executable, str(cwd / "gen_nanobind_stubs.py"), str(path_site_packages / "rdkit")],
+                env=dict(os.environ, **variables),
+            )
 
         # Change directory here 
         os.chdir(str(cwd))
@@ -391,7 +456,7 @@ class BuildRDKit(build_ext_orig):
             [
                 sed,
                 "-i",
-                "/_share =/c\_share = os.path.dirname(__file__)",  # noqa: W605
+                r"/_share =/c\_share = os.path.dirname(__file__)",
                 f"{path_site_packages / 'rdkit'/ 'RDPaths.py'}",
             ]
         )
@@ -411,12 +476,12 @@ class BuildRDKit(build_ext_orig):
 
         # Copy RDMKit files to .../rdkit directory
         def _logpath(path, names):
-            ignore_patterns
             print(f"In directory {path} copy files: {names}", file=sys.stderr)
             return ignore_patterns("*.pyc")(path, names)
 
         # Copy the RDKit stubs files to the rdkit-stubs wheels path
-        copytree(dir_rdkit_stubs, wheel_path / "rdkit-stubs", ignore=_logpath)
+        if not NANOBIND_ABI3:
+            copytree(dir_rdkit_stubs, wheel_path / "rdkit-stubs", ignore=_logpath)
         # Copy the Python files
         copytree(path_site_packages / "rdkit", wheel_path / "rdkit", ignore=_logpath)
 
@@ -448,7 +513,7 @@ class BuildRDKit(build_ext_orig):
 
 setup(
     name="rdkit",
-    version=rdkit_tag.replace("Release_", "").replace("_", "."),
+    version=version,
     description="A collection of chemoinformatics and machine-learning software written in C++ and Python",
     author="Christopher Kuenneth",
     author_email="chris@kuenneth.dev",
@@ -468,4 +533,13 @@ setup(
         RDKit("rdkit", rdkit_tag=rdkit_tag),
     ],
     cmdclass=dict(build_ext=BuildRDKit),
+    **(
+        dict(
+            python_requires=">=3.12",
+            # Tags the wheel cp312-abi3-<platform>
+            options={"bdist_wheel": {"py_limited_api": "cp312"}},
+        )
+        if NANOBIND_ABI3
+        else {}
+    ),
 )

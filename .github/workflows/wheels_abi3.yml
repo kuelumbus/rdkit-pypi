@@ -1,0 +1,131 @@
+name: Build abi3 wheels (nanobind)
+
+# Experimental: builds RDKit with the nanobind wrappers against the Python
+# stable ABI. One cp312-abi3 wheel per platform covers Python 3.12+
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Pre-release suffix for the version (a1, b2, rc1, ...). Sorts below the boost release."
+        required: false
+        default: "a1"
+  push:
+    branches: [ abi3_nanobind ]
+
+permissions:
+  contents: read
+
+env:
+  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+  PYTHONUNBUFFERED: "1"
+  RDKIT_NANOBIND_ABI3: "1"
+  # push builds have no inputs, so they fall back to a1
+  RDKIT_ABI3_PRERELEASE: ${{ inputs.prerelease || 'a1' }}
+
+jobs:
+  build_abi3_wheels:
+    name: Build abi3 for ${{ matrix.platform_id }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform_id: win_amd64
+            vcpkg_triplet: x64-windows
+            msvc_arch: x64
+          - os: windows-11-arm
+            platform_id: win_arm64
+            vcpkg_triplet: arm64-windows
+            msvc_arch: arm64
+          - os: ubuntu-latest
+            platform_id: manylinux_x86_64
+          - os: ubuntu-24.04-arm
+            platform_id: manylinux_aarch64
+          - os: ubuntu-latest
+            platform_id: musllinux_x86_64
+          - os: ubuntu-24.04-arm
+            platform_id: musllinux_aarch64
+          - os: macos-15
+            platform_id: macosx_arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy to C:\
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          Copy-Item -Path $env:GITHUB_WORKSPACE -Destination C:\rdkit -Recurse
+          # pyproject.toml points TMP/TEMP at C:\temp; windows-11-arm does not have it
+          New-Item -ItemType Directory -Force -Path C:\temp | Out-Null
+
+      - uses: actions/setup-python@v5
+        name: Install Python
+        with:
+          python-version: '3.13'
+
+      - name: Export GitHub Actions cache environment variables for vcpkg
+        if: ${{ runner.os == 'Windows' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: Install libraries with vcpkg
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          cd C:\\rdkit
+          # windows-11-arm does not necessarily ship vcpkg
+          if (-not (Get-Command vcpkg -ErrorAction SilentlyContinue)) {
+            git clone --depth 1 https://github.com/microsoft/vcpkg C:\\vcpkg
+            C:\\vcpkg\\bootstrap-vcpkg.bat -disableMetrics
+            $env:PATH = "C:\\vcpkg;$env:PATH"
+            "C:\\vcpkg" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          vcpkg --triplet ${{ matrix.vcpkg_triplet }} install
+
+      - name: Install libraries with chocolatey
+        if: ${{ runner.os == 'Windows' }}
+        run: |
+          choco install sed
+          choco install pkgconfiglite --allow-empty-checksums
+        shell: pwsh
+
+      - name: Set up MSVC environment for Ninja
+        if: ${{ runner.os == 'Windows' }}
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.msvc_arch }}
+
+      - name: Build abi3 wheel and test it on cp312-cp315
+        env:
+          # Build once (cp312); cibuildwheel reuses the abi3 wheel for the rest
+          CIBW_BUILD: >-
+            cp312-${{ matrix.platform_id }}
+            cp313-${{ matrix.platform_id }}
+            cp314-${{ matrix.platform_id }}
+            cp315-${{ matrix.platform_id }}
+        run: |
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            cd C:\\rdkit
+            echo "C:\\libs" >> $GITHUB_PATH
+          fi
+          python -m pip install cibuildwheel==4.3.5
+          python -m cibuildwheel --output-dir "$GITHUB_WORKSPACE/wheelhouse"
+        shell: bash
+
+      - name: Check the wheel really is abi3
+        shell: bash
+        run: |
+          ls -l wheelhouse
+          ls wheelhouse/*-cp312-abi3-*.whl > /dev/null || { echo "::error::No cp312-abi3 wheel produced"; exit 1; }
+          [ "$(ls wheelhouse/*.whl | wc -l)" -eq 1 ] || { echo "::error::Expected exactly one wheel"; exit 1; }
+          python -m pip install abi3audit
+          python -m abi3audit --strict --report --verbose wheelhouse/*.whl
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abi3-${{ matrix.platform_id }}
+          path: wheelhouse/*.whl
